@@ -4,6 +4,7 @@ CuraTwin — FastAPI Diabetes Prediction & Sensor Telemetry REST API
 
 import os
 import logging
+import amund
 from datetime import datetime, timezone
 from contextlib import asynccontextmanager
 from typing import Dict, Any, List
@@ -43,6 +44,8 @@ logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 )
 logger = logging.getLogger("curatwin.api")
+# Initialize Amund monitoring
+amund.init()
 
 
 # -----------------------------------------------------------------------------
