@@ -246,14 +246,28 @@ def predict_glucose_excursion(payload: GlucoseExcursionInput) -> GlucoseExcursio
     Accepts instantaneous CGM telemetry, meal nutrition, step cadence, and personal baselines,
     and returns 2-hour lookahead glucose excursion risk probability (>180 mg/dL).
     """
-    try:
-        return glucose_model_loader.predict(payload)
-    except Exception as exc:
-        logger.exception("Glucose excursion inference failed")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Glucose excursion inference error: {str(exc)}"
-        )
+    with amund.run("glucose-excursion") as run:
+        try:
+            result = glucose_model_loader.predict(payload)
+
+            run.set_outcome(
+                success=True,
+                outcome="prediction_generated"
+            )
+
+            return result
+
+        except Exception as exc:
+            run.set_outcome(
+                success=False,
+                outcome="prediction_failed"
+            )
+
+            logger.exception("Glucose excursion inference failed")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Glucose excursion inference error: {str(exc)}"
+            )
 
 
 @app.post("/api/predict/cardiovascular-risk", response_model=CardiovascularRiskOutput, summary="Predict 365-Day Incident Cardiovascular Event Risk")
@@ -262,16 +276,30 @@ def predict_cardiovascular_risk(payload: CardiovascularRiskInput) -> Cardiovascu
     Accepts longitudinal vitals, blood pressure, lipid panels, and co-morbidities,
     and returns 1-year first-incident acute MI/stroke risk evaluation.
     """
-    try:
-        return cv_model_loader.predict(payload)
-    except Exception as exc:
-        logger.exception("Cardiovascular risk inference failed")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Cardiovascular risk inference error: {str(exc)}"
-        )
+    with amund.run("cardiovascular-risk") as run:
+        try:
+            result = cv_model_loader.predict(payload)
 
+            run.set_outcome(
+                success=True,
+                outcome="prediction_generated"
+            )
 
+            return result
+
+        except Exception as exc:
+            run.set_outcome(
+                success=False,
+                outcome="prediction_failed"
+            )
+
+            logger.exception("Cardiovascular risk inference failed")
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Cardiovascular risk inference error: {str(exc)}"
+            )
+
+        
 def call_groq_api(req: urllib.request.Request) -> Dict[str, Any]:
     with urllib.request.urlopen(req, timeout=18) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -386,33 +414,49 @@ def analyze_food_nutrition(payload: FoodAnalysisRequest) -> FoodAnalysisResponse
         method="POST"
     )
 
-    try:
-        resp_body = call_groq_api(req)
-        content = resp_body["choices"][0]["message"]["content"]
-        parsed_json = json.loads(content)
-            
-        # Apply clinical BMI intake threshold rules
-        cals = float(parsed_json.get("total_calories", 0.0))
-        parsed_json["recommended_max_meal_calories"] = recommended_max_cals
-        parsed_json["bmi_meal_limit_exceeded"] = cals > recommended_max_cals
-        
-        return FoodAnalysisResponse(**parsed_json)
-    except urllib.error.HTTPError as http_err:
-        err_msg = http_err.read().decode("utf-8", errors="replace")
-        logger.error(f"Groq API HTTP error: {http_err.code} - {err_msg}")
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"Groq AI service returned HTTP {http_err.code}: {err_msg}"
-        )
-    except Exception as exc:
-        logger.exception("Failed to analyze food via AI")
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to analyze food nutrition via AI: {str(exc)}"
-        )
+    with amund.run("food-analysis") as run:
+        try:
+            resp_body = call_groq_api(req)
+            content = resp_body["choices"][0]["message"]["content"]
+            parsed_json = json.loads(content)
 
+            # Apply clinical BMI intake threshold rules
+            cals = float(parsed_json.get("total_calories", 0.0))
+            parsed_json["recommended_max_meal_calories"] = recommended_max_cals
+            parsed_json["bmi_meal_limit_exceeded"] = cals > recommended_max_cals
 
+            result = FoodAnalysisResponse(**parsed_json)
 
-    import uvicorn
-    port = int(os.environ.get("PORT", 8000))
-    uvicorn.run("main:app", host="0.0.0.0", port=port, reload=True)
+            run.set_outcome(
+                success=True,
+                outcome="food_analysis_completed"
+            )
+
+            return result
+
+        except urllib.error.HTTPError as http_err:
+            run.set_outcome(
+                success=False,
+                outcome="groq_api_error"
+            )
+
+            err_msg = http_err.read().decode("utf-8", errors="replace")
+            logger.error(f"Groq API HTTP error: {http_err.code} - {err_msg}")
+
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=f"Groq AI service returned HTTP {http_err.code}: {err_msg}"
+            )
+
+        except Exception as exc:
+            run.set_outcome(
+                success=False,
+                outcome="food_analysis_failed"
+            )
+
+            logger.exception("Failed to analyze food via AI")
+
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to analyze food nutrition via AI: {str(exc)}"
+            )
